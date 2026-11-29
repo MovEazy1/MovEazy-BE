@@ -119,6 +119,13 @@ check(page.rent_prefill?.tenant_name === "Asha Rao" && page.rent_prefill.area ==
 const signed = one(await as(ASHA, "select public.moved_in_page(null)"));
 check(signed?.ok && signed.referral.code === link.referral_code, "signed in, Asha sees the same page without a token");
 
+await raw(`insert into public.crm_clients (id, name, status, closed_property_id, closed_rent) values ('${C(9)}', 'Typed Type', 'closed_by_us', '2 BHK ', 30000)`);
+const typedLink = one(await as(STAFF, `select public.crm_feedback_link('${C(9)}')`));
+const typed = one(await as(ANON, `select public.moved_in_page('${typedLink.token}')`));
+check(typed.flat?.flat_type === "2 BHK" && Number(typed.flat.rent) === 30000 && !typed.flat.owner_phone,
+  "no flat ID on the close: the card still shows type and rent", JSON.stringify(typed.flat));
+await db.exec(`reset role; delete from public.crm_activities where client_id = '${C(9)}'; delete from public.crm_clients where id = '${C(9)}'`);
+
 console.log("\nfeedback");
 r = await as(ANON, `select public.moved_in_feedback('${link.token}', '{"speed":5,"coordination":4,"recommend":"moveazy"}')`);
 check(r.error?.message?.includes("rate all three"), "all three ratings are required");

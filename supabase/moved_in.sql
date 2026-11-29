@@ -211,6 +211,7 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'not_closed');
   end if;
   c := public.moved_in_ensure_codes(c.id);
+  select * into req from public.crm_client_requirements where client_id = c.id;
 
   if c.status = 'closed_by_us' and nullif(c.closed_property_id, '') is not null then
     select * into h from public.inventory where property_id = upper(btrim(c.closed_property_id));
@@ -236,10 +237,16 @@ begin
       );
     end if;
   end if;
+  -- No flat ID on the close (the team typed "2 BHK", say): still show what we know.
+  if flat is null and c.status = 'closed_by_us' and (nullif(btrim(coalesce(c.closed_property_id, '')), '') is not null or c.closed_rent is not null) then
+    flat := jsonb_build_object(
+      'property_id', '', 'title', '', 'building', '', 'furnishing', '', 'area', coalesce(req.localities[1], ''),
+      'flat_type', coalesce(btrim(c.closed_property_id), ''), 'city', coalesce(c.city, ''), 'address', '',
+      'rent', c.closed_rent, 'deposit', null, 'owner_name', '', 'owner_phone', '');
+  end if;
 
   select p.partner_id, p.partner_name into pid, pname from public.moved_in_partner(c.id) p;
   select * into fb from public.client_feedback where client_id = c.id;
-  select * into req from public.crm_client_requirements where client_id = c.id;
 
   select jsonb_build_object(
            'code', c.referral_code,
