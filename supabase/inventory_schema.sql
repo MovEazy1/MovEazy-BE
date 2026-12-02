@@ -63,6 +63,9 @@ create table if not exists public.inventory (
   status          text not null default 'published',  -- published | paused | rented
   is_verified     boolean not null default false,
   view_count      int not null default 0,
+  code            text,                               -- human property code (BLR-HSR-00142); assigned by property_codes.sql
+
+
 
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
