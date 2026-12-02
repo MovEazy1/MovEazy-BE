@@ -149,6 +149,13 @@ alter table public.inventory add column if not exists code text;
 create unique index if not exists inventory_code_key
   on public.inventory (upper(code)) where coalesce(code, '') <> '';
 
+-- inventory's reads are per-column grants, not table-wide (the row carries the
+-- poster's phone/email — see inventory_schema.sql). A new column is not covered
+-- automatically, so anon/authenticated requests that select or filter `code`
+-- would fail with insufficient_privilege (42501). Grant it like the other
+-- public columns so the shareable code is readable and look-up-able.
+grant select (code) on public.inventory to anon, authenticated;
+
 create or replace function public.inventory_code_set()
 returns trigger
 language plpgsql

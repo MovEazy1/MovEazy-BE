@@ -142,8 +142,14 @@ check((await val(db, "select public.property_id_for('MZ-A')")) === "MZ-A", "an o
 check((await val(db, "select public.property_id_for('blr-hsr-00001')")) === "MZ-A", "code resolution is case-insensitive");
 check((await val(db, "select public.property_id_for('nope-00000')")) == null, "an unknown ref resolves to nothing");
 
+console.log("\npublic read grant (the app reads + filters code as anon)");
+let r = await as(db, { role: "anon" }, "select code from public.inventory where property_id='MZ-A'");
+check(!r.error && r.rows?.[0]?.code === "BLR-HSR-00001", "anon can SELECT inventory.code", r.error?.message || r.rows?.[0]?.code);
+r = await as(db, { role: "anon" }, "select property_id from public.inventory where upper(code)=upper('BLR-HSR-00001')");
+check(!r.error && r.rows?.[0]?.property_id === "MZ-A", "anon can filter by code (look up a shared link)", r.error?.message || r.rows?.[0]?.property_id);
+
 console.log("\nunique code");
-let r = await as(db, SUPER, `insert into public.inventory (property_id, posted_by, area, city, rent, status, flat_type, code) values ('MZ-DUP','owner','HSR','Bengaluru',1,'published','1 BHK','BLR-HSR-00001')`);
+r = await as(db, SUPER, `insert into public.inventory (property_id, posted_by, area, city, rent, status, flat_type, code) values ('MZ-DUP','owner','HSR','Bengaluru',1,'published','1 BHK','BLR-HSR-00001')`);
 check(r.error && r.error.code === "23505", "two flats can't share a code", r.error?.code);
 
 console.log("\ninternational (ISO-2 country prefix)");
