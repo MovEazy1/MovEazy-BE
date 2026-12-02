@@ -103,6 +103,56 @@ insert into public.guide_area_profiles (city, key, label, lat, lng, km, scores, 
   ('Bengaluru', 'kasavanahalli', 'Kasavanahalli', 12.907, 77.677, 1.1, '{"safety": 4, "cafes": 3.0, "walk": 2.5, "traffic": 3, "quiet": 3, "green": 3.0, "schools": 3.0}'::jsonb, '{"eat": 58, "shop": 22, "park": 9, "school": 6, "hospital": 11}'::jsonb, array['Gated societies', 'Lake', 'Good alternative']::text[], array['haralur', 'silver', 'sarjapur', 'bellandur']::text[], 'Gated societies around Kasavanahalli lake, between Haralur Road and Sarjapur Road — a good alternative to Sarjapur Road''s traffic, and 15–25 minutes'' drive from HSR on internal roads.', 42)
 on conflict (city, key) do nothing;
 
+-- Gated societies, 1–5: how many proper gated communities with amenities an area has (the team's call;
+-- the live count above includes small apartment blocks and leans to the areas researched first).
+update public.guide_area_profiles g set scores = g.scores || jsonb_build_object('society', v.s)
+  from (values
+  ('hsr', 2),
+  ('koramangala', 1.5),
+  ('btm', 2),
+  ('jpnagar', 3),
+  ('jayanagar', 1),
+  ('banashankari', 2),
+  ('kanakapura', 4),
+  ('bannerghatta', 4),
+  ('begur', 3),
+  ('hosur', 3),
+  ('ecity', 5),
+  ('indiranagar', 1),
+  ('domlur', 1.5),
+  ('oldairport', 3),
+  ('bellandur', 5),
+  ('kadubeesanahalli', 4),
+  ('panathur', 4),
+  ('varthur', 5),
+  ('marathahalli', 3),
+  ('brookfield', 4),
+  ('whitefield', 5),
+  ('mahadevapura', 3),
+  ('krpuram', 2),
+  ('kaggadasapura', 2.5),
+  ('cvraman', 2.5),
+  ('banaswadi', 2),
+  ('kalyannagar', 2),
+  ('hbr', 2),
+  ('hennur', 4),
+  ('thanisandra', 4),
+  ('hebbal', 3.5),
+  ('rtnagar', 1.5),
+  ('airportrd', 4.5),
+  ('yelahanka', 3.5),
+  ('malleshwaram', 1),
+  ('rajajinagar', 2),
+  ('yeshwanthpur', 3),
+  ('sarjapur', 5),
+  ('haralur', 5),
+  ('hosaroad', 4.5),
+  ('kudlu', 3.5),
+  ('silver', 5),
+  ('kasavanahalli', 5)
+  ) v(k, s)
+ where g.city = 'Bengaluru' and g.key = v.k and not (g.scores ? 'society');
+
 /** A city's areas with a live count of the gated societies within each one's reach. */
 create or replace function public.rental_guide_areas(p_city text default 'Bengaluru')
 returns jsonb
@@ -148,7 +198,7 @@ begin
   if p ? 'scores' then
     if jsonb_typeof(p -> 'scores') <> 'object' then raise exception 'Scores must be an object.' using errcode = '22023'; end if;
     for s, v in select * from jsonb_each(p -> 'scores') loop
-      if s not in ('safety', 'cafes', 'walk', 'traffic', 'quiet', 'green', 'schools') then
+      if s not in ('society', 'safety', 'cafes', 'walk', 'traffic', 'quiet', 'green', 'schools') then
         raise exception 'Unknown score: %', s using errcode = '22023';
       end if;
       if jsonb_typeof(v) <> 'null' and (jsonb_typeof(v) <> 'number' or (v #>> '{}')::numeric not between 1 and 5) then
@@ -412,7 +462,8 @@ begin
 
   cnt := (select count(*) from unnest(array['Gym', 'Swimming Pool', 'Security', 'Lift', 'Power Backup', 'Garden', 'Covered Parking']) x where x = any(am));
   out := out || jsonb_build_object('society', case when 'Gated Society' = any(am) then 1
-                                                   else round(greatest(least(1, coalesce(nsoc, 0) / 15.0), least(1, cnt / 5.0)), 4) end);
+                                                   else round(greatest(coalesce(least(1, greatest(0, ((a.scores ->> 'society')::numeric - 1) / 4)), least(1, coalesce(nsoc, 0) / 15.0)),
+                                                                       least(1, cnt / 5.0)), 4) end);
   if 'Quiet Area' = any(am) then out := out || '{"quiet":1}'; end if;
   if 'Near Metro' = any(am) then out := out || '{"metro":1}'; end if;
   if 'Good Sunlight' = any(am) then out := out || '{"light":0.9}'; end if;

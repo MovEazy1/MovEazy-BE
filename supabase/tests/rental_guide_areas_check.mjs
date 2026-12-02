@@ -94,6 +94,7 @@ const areas = one(await as(ANON, "select public.rental_guide_areas('Bangalore')"
 check(Array.isArray(areas) && areas.length >= 40, "the Bengaluru areas are seeded", String(areas?.length));
 const hsr = areas.find((a) => a.key === "hsr");
 check(hsr?.label === "HSR Layout" && hsr.scores.cafes >= 4 && hsr.alternatives.includes("silver"), "HSR has its scores and alternatives", JSON.stringify(hsr));
+check(hsr?.scores.society === 2 && areas.find((a) => a.key === "silver")?.scores.society === 5, "gated-society scores: few in HSR, plenty on Silver County Road");
 check(hsr?.societies === 19, "live society count: hidden and other-city ones left out", String(hsr?.societies));
 check(/Silver County Road/.test(hsr?.notes || ""), "HSR's note points to the gated-society alternatives");
 check(areas.some((a) => a.key === "kasavanahalli") && areas.some((a) => a.key === "silver"), "Kasavanahalli and Silver County Road are areas");
