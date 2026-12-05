@@ -16,6 +16,7 @@ process.on("unhandledRejection", (e) => {
   process.exit(1);
 });
 const SQL = readFileSync(new URL("../rental_guide_areas.sql", import.meta.url), "utf8");
+const PICKS = readFileSync(new URL("../rental_guide_picks.sql", import.meta.url), "utf8");
 
 let passed = true;
 const check = (ok, why, extra = "") => {
@@ -87,6 +88,7 @@ insert into public.inventory values
 
 await db.exec(SQL);
 await db.exec(SQL);
+await db.exec(PICKS); // the top-3 patch applies cleanly over it (same function text)
 check(true, "applies twice");
 
 // Areas
@@ -148,6 +150,13 @@ const edited = { ...preset, commute: 28, budget: 0, metro: 0, society: 17 };
 check(sum(edited) === 100, "edited test weights add to 100");
 const s2 = one(await as(ANON, `select public.guide_profile_save('${K1}', '${JSON.stringify({ weights: edited })}')`));
 check(s2.weights.commute === 28 && s2.preset.commute === 18 && s2.history[0]?.kind === "edited", "edited weights are kept, the preset stays, the edit is noted", JSON.stringify(s2.history));
+const reordered = { ...preset, commute: 9, budget: 18 };
+const s3 = one(await as(ANON, `select public.guide_profile_save('${K1}', '${JSON.stringify({ levels, preset: reordered, weights: reordered })}')`));
+check(s3.preset.budget === 18 && s3.weights.budget === 18 && s3.history[0]?.kind === "preset", "same levels with a new preset (top 3 reordered) are new answers", JSON.stringify(s3.history[0]));
+const badPre = await as(ANON, `select public.guide_profile_save('${K1}', '${JSON.stringify({ preset: { ...preset, commute: 60 } })}')`);
+check(/preset must add up to 100/.test(badPre.error?.message || ""), "a preset must add up to 100");
+const s4 = one(await as(ANON, `select public.guide_profile_save('${K1}', '${JSON.stringify({ levels, preset: reordered, weights: edited })}')`));
+check(s4.weights.commute === 28 && s4.preset.budget === 18 && s4.history[0]?.kind === "edited", "the same preset with edited weights is an edit", JSON.stringify(s4.history[0]));
 
 // Learning: a deal like (by lead key)
 await raw(`insert into public.deal_events (lead_key, kind, property_id) values ('${K1}', 'like', 'BIG')`);

@@ -710,6 +710,7 @@ declare
   k      text;
   lv     jsonb;
   wt     jsonb;
+  pre    jsonb;
   newpre jsonb;
   newwt  jsonb;
   hist   jsonb := '[]'::jsonb;
@@ -733,6 +734,17 @@ begin
     end loop;
     if total <> 100 then raise exception 'Weights must add up to 100.' using errcode = '22023'; end if;
   end if;
+  pre := case when jsonb_typeof(p -> 'preset') = 'object' and p -> 'preset' <> '{}'::jsonb then p -> 'preset' end;
+  if pre is not null then
+    total := 0;
+    for k in select jsonb_object_keys(pre) loop
+      if not (k = any(public.guide_factor_keys())) or jsonb_typeof(pre -> k) <> 'number' or (pre ->> k)::numeric not between 0 and 100 then
+        raise exception 'Bad preset for %', k using errcode = '22023';
+      end if;
+      total := total + (pre ->> k)::int;
+    end loop;
+    if total <> 100 then raise exception 'The preset must add up to 100.' using errcode = '22023'; end if;
+  end if;
 
   select * into g from public.guide_profiles where lead_key = p_lead_key for update;
   if g.id is null then
@@ -740,9 +752,10 @@ begin
   end if;
   newpre := g.preset;
   newwt := g.weights;
-  if lv is not null and lv is distinct from g.levels then
-    -- New answers: a new preset, and the weights start again from it.
-    newpre := coalesce(case when jsonb_typeof(p -> 'preset') = 'object' then p -> 'preset' end, wt, g.preset);
+  if (lv is not null and lv is distinct from g.levels) or (pre is not null and pre is distinct from g.preset) then
+    -- New answers (new levels, or a new preset — the same top 3 in a new order keeps the levels):
+    -- a new preset, and the weights start again from it.
+    newpre := coalesce(pre, wt, g.preset);
     newwt := coalesce(wt, newpre);
     hist := jsonb_build_array(jsonb_build_object('at', now(), 'kind', 'preset'));
   elsif wt is not null and wt is distinct from g.weights then
