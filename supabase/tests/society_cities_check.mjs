@@ -164,5 +164,24 @@ console.log("\nGrants");
 check(!!(await as(db, ANON, "select public.society_prospects_list()")).error, "anon can't read the CRM list");
 check(!!(await as(db, ANON, "select public.society_city_box_ok('Mumbai', 19, 72.9)")).error, "helpers aren't callable");
 
+console.log("\nPartners with extra cities (partner_multi_city_societies.sql)");
+await db.exec(`alter table public.broker_partners add column if not exists extra_cities text[] not null default '{}';
+${file("partner_multi_city.sql").match(/create or replace function public\.partner_cities[\s\S]*?\n\$\$;/)[0]}`);
+await db.exec(file("partner_multi_city_societies.sql"));
+await db.exec(file("partner_multi_city_societies.sql")); // re-runnable
+const mumOnly = one(await as(db, MUM, "select public.partner_societies_nearby(null, null)"));
+check(mumOnly.every((r) => r.city === "Mumbai"), "one city: still only theirs", JSON.stringify(mumOnly?.map((r) => r.city)));
+const cross2 = await as(db, MUM, `select public.partner_society_start('${blrId}')`);
+check(!!cross2.error && /You onboard societies in Mumbai/.test(cross2.error.message), "…and still can't start another city's", cross2.error?.message);
+await db.exec(`update public.broker_partners set extra_cities = '{Bengaluru}' where user_id = '${MUM.uid}'`);
+const both = one(await as(db, MUM, "select public.partner_societies_nearby(null, null)"));
+check(both.some((r) => r.city === "Bengaluru") && both.some((r) => r.city === "Mumbai"), "Mumbai partner given Bengaluru: sees both cities' societies", JSON.stringify(both?.map((r) => r.city)));
+const start2 = await as(db, MUM, `select public.partner_society_start('${blrId}')`);
+check(!start2.error, "…starts a Bangalore one", start2.error?.message);
+const add2 = await as(db, MUM, "select public.partner_society_add('Brigade Twonew', 12.97, 77.71, '', 'other')");
+check(!add2.error && (await val(db, "select city from public.society_prospects where name = 'Brigade Twonew'")) === "Bengaluru", "…and adds one standing in Bangalore, filed in Bengaluru", add2.error?.message);
+const addG = await as(db, MUM, "select public.partner_society_add('Gurgaon Newone', 28.442, 77.111, '', 'other')");
+check(!!addG.error && /in Mumbai or Bengaluru/.test(addG.error.message), "…but not standing in Gurugram", addG.error?.message);
+
 console.log(passed ? "\nALL PASSED" : "\nSOME CHECKS FAILED");
 process.exit(passed ? 0 : 1);
