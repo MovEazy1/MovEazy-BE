@@ -49,8 +49,8 @@ create function public.is_crm_staff() returns boolean language sql stable as $$ 
 create function public.has_admin_scope(s text) returns boolean language sql stable as $$ select current_setting('test.staff', true) = 'on' $$;
 create function public.is_super_admin() returns boolean language sql stable as $$ select current_setting('test.email', true) = 'yatharth200018@gmail.com' $$;
 create function public.normalize_mobile(p text) returns text language sql immutable as $$ select right(regexp_replace(coalesce(p, ''), '\\D', '', 'g'), 10) $$;
-create table public.admin_roles (email text primary key);
-insert into public.admin_roles values ('Asha@MovEazy.in');
+create table public.admin_roles (email text primary key, role text not null default 'crm_manager');
+insert into public.admin_roles values ('Asha@MovEazy.in', 'crm_manager'), ('head@moveazy.in', 'city_inventory_head');
 create table public.broker_partners (user_id uuid primary key, name text default '', phone text default '', email text default '',
   agency text default '', status text default 'approved');
 insert into public.broker_partners (user_id, name, phone, status) values ('${B1}', 'Kiran Realty', '+91 98111 22233', 'approved'), ('${B2}', 'Sunil Homes', '9822233344', 'approved'),
