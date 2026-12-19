@@ -53,7 +53,7 @@ security definer
 set search_path = public
 as $$
   select distinct lower(e) from (
-    select email as e from public.admin_roles where coalesce(role, '') <> 'city_inventory_head'
+    select email as e from public.admin_roles where coalesce(role, '') not in ('city_inventory_head', 'calling_executive')
     union all select 'yatharth200018@gmail.com'
   ) x where coalesce(e, '') <> '';
 $$;

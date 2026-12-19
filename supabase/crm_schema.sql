@@ -86,6 +86,8 @@ as $$
       from public.admin_roles r
       where lower(r.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
         and cardinality(r.scopes) > 0
+        -- A calling executive sees only their own clients (crm_priority_sheet.sql).
+        and r.role <> 'calling_executive'
     );
 $$;
 
