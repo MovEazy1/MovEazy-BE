@@ -74,7 +74,7 @@ create table public.visit_bookings (
   id uuid primary key default gen_random_uuid(),
   user_id uuid, property_id text not null, slot_at timestamptz,
   kind text default 'individual', group_id uuid, amount int default 0,
-  status text default 'scheduled'
+  status text default 'scheduled', unique (user_id, property_id)
 );
 `;
 
@@ -181,6 +181,105 @@ check(mine2.token === "mzcurated9876543210", "and the newest batch's token is th
 await db.exec(`select set_config('test.uid', '${USER.replace(/1/g, "9")}', false)`);
 const stranger = (await db.query(`select public.my_curated_properties() as r`)).rows[0].r;
 check(stranger.ok === true && stranger.property_ids.length === 0, "someone with no CRM record sees nothing");
+
+/* ── Answers that stand, visits and asks (Dec 2026) ─────────────────────── */
+await db.exec(`
+  create table public.inventory (property_id text primary key, status text default 'published');
+  insert into public.inventory (property_id) values ('MZ-A'), ('MZ-B'), ('MZ-C'), ('MZ-D');
+  insert into public.inventory values ('MZ-GONE', 'rented');
+  create table public.property_visit_slots (property_id text, slot_at timestamptz);
+  create table public.partner_live_visits (client_id uuid, property_id text, visit_at timestamptz, status text, created_at timestamptz default now());
+`);
+// The real slot rules, from the file that owns them.
+const ads = readFileSync(new URL("../visit_ad_pages.sql", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+for (const fn of ["visit_ad_team_slots", "visit_ad_slot_ok"]) {
+  const from = ads.indexOf(`create or replace function public.${fn}(`);
+  await db.exec(ads.slice(from, ads.indexOf("$$;", from) + 3));
+}
+const L = "33333333-3333-3333-3333-333333333333"; // a lead: a number, no account
+const U2 = "44444444-4444-4444-4444-444444444444"; // signs in with another number
+const U3 = "55555555-5555-5555-5555-555555555555"; // signs in with the lead's number
+const T1 = "mzlist00000000000001";
+const T2 = "mzlist00000000000002";
+await db.exec(`
+  insert into auth.users (id) values ('${U2}'), ('${U3}');
+  insert into public.user_profiles (id, email, name, phone) values ('${U2}', 'friend@example.com', 'Friend', ''), ('${U3}', 'lee@example.com', 'Lee', '+91 98765 11111');
+  insert into public.crm_clients (id, name, phone) values ('${L}', 'Lee', '9876511111');
+  insert into public.crm_curated_shares (client_id, token, property_ids, shared_by, created_at)
+    values ('${L}', '${T1}', array['MZ-A','MZ-B','MZ-GONE'], 'Agent@moveazy.co.in', now() - interval '1 day'), ('${L}', '${T2}', array['MZ-C','MZ-D'], 'agent@moveazy.co.in', now());
+`);
+const one = async (q) => Object.values((await db.query(q)).rows[0] ?? {})[0];
+const fails = async (q) => { try { await db.query(q); return ""; } catch (e) { return e.message; } };
+const st = (pid) => one(`select status from public.crm_shortlists where client_id = '${L}' and property_id = '${pid}'`);
+const react = (t, pid, r) => one(`select public.curated_share_react('${t}', '${pid}', '${r}')`);
+const asUser = (id) => db.exec(`select set_config('test.uid', '${id}', false)`);
+const resend = (pid) => db.exec(`insert into public.crm_shortlists (client_id, property_id, status) values ('${L}', '${pid}', 'shared')
+  on conflict (client_id, property_id) do update set status = excluded.status, shared_at = now()`);
+
+await resend("MZ-A"); await resend("MZ-B");
+await react(T1, "MZ-A", "dislike"); await react(T1, "MZ-B", "like");
+await resend("MZ-A"); await resend("MZ-B");
+check((await st("MZ-A")) === "disliked" && (await st("MZ-B")) === "liked", "sending a flat again keeps what they said about it");
+const acts = () => one(`select count(*)::int from public.crm_activities where client_id = '${L}' and type = 'shortlist'`);
+const before = await acts();
+check((await react(T1, "MZ-A", "dislike")).ok === true && (await acts()) === before, "the same answer sent twice is one answer");
+await react(T1, "MZ-A", "like");
+check((await st("MZ-A")) === "liked" && (await acts()) === before + 1, "a changed mind is saved");
+check((await react(T2, "MZ-A", "dislike")).ok === true && (await st("MZ-A")) === "disliked", "a flat from an older list is saved under the newest token");
+check((await react(T2, "MZ-9", "like")).ok === false, "another client's flat is still refused");
+
+// Wiped before this rule: the migration puts it back, once.
+await db.exec(`alter table public.crm_shortlists disable trigger crm_shortlists_keep_answer;
+  update public.crm_shortlists set status = 'shared' where client_id = '${L}';
+  insert into public.crm_shortlists (client_id, property_id, status) values ('${L}', 'MZ-C', 'shared')`);
+await db.exec(readFileSync(SQL_PATH, "utf8"));
+check((await st("MZ-A")) === "disliked" && (await st("MZ-B")) === "liked" && (await st("MZ-C")) === "shared",
+  "lost answers come back from the timeline; unanswered flats stay unanswered");
+
+// Visits: 11 am in two days, India time.
+const slot = `((((now() at time zone 'Asia/Kolkata')::date + 2) + time '11:00') at time zone 'Asia/Kolkata')`;
+const visit = (t, pid, at = slot) => `select public.curated_share_visit('${t}', '${pid}', ${at})`;
+await db.exec(`select set_config('test.uid', '', false)`);
+await db.exec(`create or replace function auth.uid() returns uuid language sql stable as $f$ select nullif(current_setting('test.uid', true), '')::uuid $f$`);
+check((await fails(visit(T1, "MZ-B"))).includes("Sign in"), "booking needs a sign-in");
+await asUser(U2);
+check((await fails(visit(T1, "MZ-B", `${slot} + interval '30 minutes'`))).includes("time isn't available"), "a time we don't offer is refused");
+check((await fails(visit(T1, "MZ-GONE"))).includes("rented"), "a rented flat can't be booked");
+check((await fails(visit("mznotatokenatall", "MZ-B"))).includes("list"), "nor without a real link");
+await db.query(visit(T1, "MZ-B"));
+check((await st("MZ-B")) === "visit_scheduled", "a visit booked from another account is on the client we sent the list to");
+check((await one(`select user_id from public.crm_clients where id = '${L}'`)) == null, "and that account is not tied to them");
+const note = await one(`select body from public.crm_activities where client_id = '${L}' and type = 'visit'`);
+check(/signed in as Friend/.test(note), "the timeline says who signed in", note);
+let o = await one(`select public.curated_share_open('${T1}')`);
+check(o.visits["MZ-B"]?.status === "booked" && o.reactions["MZ-A"] === "disliked", "reopened signed out, the link knows the visit and the answers", JSON.stringify(o.visits));
+check((await react(T1, "MZ-B", "dislike")).status === "visit_scheduled", "a booked flat can't be swiped away");
+await db.query(visit(T1, "MZ-B", `${slot} + interval '2 hours'`));
+check((await one(`select count(*)::int from public.visit_bookings where property_id = 'MZ-B'`)) === 1, "another time moves the visit");
+await db.exec(`insert into public.partner_live_visits (client_id, property_id, visit_at, status) values ('${L}', 'MZ-B', ${slot}, 'assigned')`);
+check((await one(`select public.curated_share_open('${T1}')`)).visits["MZ-B"].status === "partner", "someone assigned shows on the list");
+await db.exec(`delete from public.partner_live_visits; update public.visit_bookings set status = 'cancelled' where property_id = 'MZ-B'`);
+check((await one(`select public.curated_share_open('${T1}')`)).visits["MZ-B"] === undefined, "a cancelled visit doesn't");
+
+await asUser(U3);
+await db.query(visit(T2, "MZ-C"));
+check((await one(`select user_id from public.crm_clients where id = '${L}'`)) === U3, "the client's own number on the account links the two");
+check((await one(`select count(*)::int from public.crm_clients where user_id = '${U3}'`)) === 1, "with no second client made");
+const m3 = await one(`select public.my_curated_properties()`);
+check(m3.visits["MZ-C"]?.status === "booked", "and /curated shows the visit too");
+
+// Asks.
+const ask = (k) => one(`select public.curated_share_ask('${T1}', '${k}')`);
+const alerts = () => one(`select count(*)::int from public.crm_notifications where client_id = '${L}' and type = 'curated'`);
+check((await ask("visits")).ok === true && (await alerts()) === 2, "asking for visits alerts the sender and the super admin", String(await alerts()));
+await ask("visits");
+check((await alerts()) === 2, "asking twice is one ask");
+await ask("more");
+check((await alerts()) === 4 && (await one(`select public.curated_share_open('${T1}')`)).visit_help_at != null, "asking for more flats is its own");
+check((await ask("drop")).ok === false, "an invented ask is refused");
+const anon = await one(`select has_function_privilege('anon', 'public.curated_share_visit(text, text, timestamptz)', 'execute')`);
+const inner = await one(`select has_function_privilege('anon', 'public.curated_visits(uuid, text[])', 'execute')`);
+check(anon === false && inner === false, "signed-out visitors can't call the booking or the inner read");
 
 await db.close();
 console.log(`\n${passed ? "ALL CHECKS PASS" : "SOMETHING FAILED"}`);
