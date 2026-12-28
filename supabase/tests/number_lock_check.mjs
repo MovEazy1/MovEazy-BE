@@ -82,7 +82,7 @@ create table public.building_call_events (building_id uuid, name text, phone tex
 create table public.ad_visit_bookings (property_id text, building_id uuid, client_id uuid, name text, phone text);
 create table public.tenants (property_id text, poster_id uuid, name text, phone text);
 create table public.rent_vendors (id uuid primary key default gen_random_uuid(), email text, phone text);
-create table public.rent_agreements (id uuid primary key default gen_random_uuid(), vendor_id uuid, status text);
+create table public.rent_agreements (id uuid primary key default gen_random_uuid(), vendor_id uuid, status text, source text not null default 'online');
 create table public.rent_agreement_parties (agreement_id uuid, mobile text);
 create function public.crm_is_watched_staff() returns boolean language sql stable as $$
   select not public.is_super_admin() and exists (select 1 from public.admin_roles r where lower(r.email) = lower(coalesce(auth.jwt() ->> 'email', ''))) $$;

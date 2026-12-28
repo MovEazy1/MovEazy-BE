@@ -512,7 +512,7 @@ begin
                join public.rent_agreements a on a.id = p.agreement_id
                join public.rent_vendors v on v.id = a.vendor_id
               where lower(v.email) = me and me <> ''
-                and a.status in ('with_vendor', 'ready_to_sign', 'partially_signed')
+                and (a.status in ('with_vendor', 'ready_to_sign', 'partially_signed') or (a.source = 'shop' and a.status <> 'cancelled'))
                 and public.pn10(p.mobile) = p_ten) then
     return 'their agreement';
   end if;

@@ -7,7 +7,7 @@
 -- is_crm_staff, has_admin_scope), admin_schema.sql (is_admin_allowlisted),
 -- lead_intake.sql (normalize_mobile), customer_schema.sql (user_profiles) and
 -- multi_city.sql (cities, normalize_city, city_of_area, crm_city_ok). Safe to
--- re-run.
+-- re-run. After a re-run, run rent_shop_agreements.sql again (it replaces some of these).
 --
 -- Decisions (2026-11-27): simple e-sign (typed/drawn + Google-verified account +
 -- timestamp, no Aadhaar e-sign provider); the vendor procures the e-stamp and
