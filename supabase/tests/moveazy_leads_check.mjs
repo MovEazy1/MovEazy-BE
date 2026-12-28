@@ -315,5 +315,27 @@ check(grown.total === before.total + 1, "a new client counts the next time the a
 check(grown.move_in.week === before.move_in.week && grown.move_in.flexible === before.move_in.flexible + 1,
   "a move-in date already past is 'flexible', never 'within a week'", JSON.stringify(grown.move_in));
 
+console.log("\nthe paid pack has ended (partner_lead_pack_ended.sql)");
+const HEMA = "b9999999-0000-0000-0000-00000000000a";
+await db.exec(`insert into auth.users (id) values ('${HEMA}'); insert into public.broker_partners (user_id, name) values ('${HEMA}', 'Hema')`);
+const row = async (status) => (await db.query(`insert into public.partner_lead_requests (broker_id, pack, lead_count, status, amount) values ('${HEMA}', 'paid30', 30, '${status}', 2000) returning id`)).rows[0].id;
+const unpaid = await row("awaiting_payment");
+const statusOf = async (id) => (await db.query(`select status from public.partner_lead_requests where id = '${id}'`)).rows[0].status;
+const kept = (await db.query("select id, status from public.partner_lead_requests where pack = 'paid30' and status <> 'awaiting_payment'")).rows;
+const ENDED = readFileSync(new URL("../partner_lead_pack_ended.sql", import.meta.url), "utf8");
+await db.exec(ENDED);
+await db.exec(ENDED);
+check(await statusOf(unpaid) === "cancelled", "a payment left unpaid is cancelled");
+let same = true;
+for (const k of kept) same = same && await statusOf(k.id) === k.status;
+check(kept.length > 0 && same, "packs already paid for stay as they are");
+const hema = { uid: HEMA };
+check(/ended/.test((await as(hema, "select public.partner_lead_request('paid30', '{}', '412345678901')")).error?.message || ""), "nobody can buy it by UPI");
+check(/ended/.test((await as(hema, "select public.partner_lead_request('paid30', '{}', '', true)")).error?.message || ""), "or online");
+await db.exec(SQL);
+check(/ended/.test((await as(hema, "select public.partner_lead_request('paid30', '{}', '', true)")).error?.message || ""), "re-running the older file doesn't bring it back");
+const freeAsk = await as(hema, "select public.partner_lead_request('free10', '{}')");
+check(!/ended/.test(freeAsk.error?.message || ""), "the free leads don't meet this rule", freeAsk.error?.message);
+
 console.log(passed ? "\nALL CHECKS PASSED" : "\nSOME CHECKS FAILED");
 process.exit(passed ? 0 : 1);

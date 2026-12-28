@@ -10,15 +10,14 @@
 --     Free for the shop; signed on paper; the shop marks it completed.
 --   * created → shared → completed. Online requests keep their old path and e-sign.
 --   * Each person (tenant, broker, owner) has their own link. It opens without
---     signing in and shows the whole agreement, Aadhaar included: the owner's
---     choice, made knowing a forwarded link can be read. The link is a 128-bit
---     random token, and never carries mobiles or emails.
---   * In the apps, a person matched only by the mobile in their profile (which
---     anyone can type) gets the Aadhaar with its first eight digits hidden. The
---     email they signed in with, or having opened their link, shows it whole.
+--     signing in and shows the whole agreement with the Aadhaar number hidden
+--     but for its last 4 digits, as in the apps. Only the shop's own print has
+--     it whole. The link is a 128-bit random token, and never carries mobiles
+--     or emails.
 --   * Editing keeps the link: older versions are kept, e-signatures are cleared.
---   * The list of flats, rents, owners and brokers (with a Google Maps link) is
---     for super admins only; other staff don't see shop-made agreements at all.
+--   * What is saved is the shop's record of its agreements, so a renewal needs
+--     no typing again. Super admins see which shop made which; other staff
+--     don't see shop-made agreements at all. Nothing is mapped (2026-12-28).
 -- ─────────────────────────────────────────────────────────────────────────────
 
 begin;
@@ -29,9 +28,9 @@ alter table public.rent_agreements
   add column if not exists edited_at  timestamptz,
   add column if not exists shared_at  timestamptz,
   add column if not exists completed_at timestamptz,
-  add column if not exists map_url    text not null default '',
-  add column if not exists map_pinned boolean not null default false,
   add column if not exists client_key uuid;
+-- No map link of the flat is asked for or kept (2026-12-28).
+alter table public.rent_agreements drop column if exists map_url, drop column if exists map_pinned;
 
 alter table public.rent_agreements drop constraint if exists rent_agreements_source_check;
 alter table public.rent_agreements add constraint rent_agreements_source_check check (source in ('online','shop'));
@@ -59,6 +58,7 @@ create table if not exists public.rent_agreement_versions (
   saved_by     text not null default '',
   unique (agreement_id, version)
 );
+update public.rent_agreement_versions set snapshot = snapshot - 'map_url' - 'map_pinned' where snapshot ?| array['map_url', 'map_pinned'];
 alter table public.rent_agreement_versions enable row level security;
 revoke all on public.rent_agreement_versions from anon, authenticated;
 
@@ -67,22 +67,6 @@ commit;
 -- ─────────────────────────────────────────────────────────────────────────────
 -- Helpers
 -- ─────────────────────────────────────────────────────────────────────────────
-
-/** A Google Maps search link for an address. */
-create or replace function public.rent_map_url(p_address text)
-returns text language sql immutable set search_path = public as $$
-  select case when trim(coalesce(p_address, '')) = '' then '' else
-    'https://www.google.com/maps/search/?api=1&query=' || (
-      select string_agg(case when c ~ '^[A-Za-z0-9_.~-]$' then c
-                             else regexp_replace(upper(encode(convert_to(c, 'UTF8'), 'hex')), '(..)', '%\1', 'g') end, '' order by i)
-        from regexp_split_to_table(trim(p_address), '') with ordinality as t(c, i)) end;
-$$;
-
-/** Is this a Google Maps link? */
-create or replace function public.rent_is_map_link(p text)
-returns boolean language sql immutable as $$
-  select coalesce(p, '') ~* '^https://(maps\.app\.goo\.gl/|goo\.gl/maps/|maps\.google\.[a-z.]{2,6}/|(www\.)?google\.[a-z.]{2,6}/maps)' and length(p) <= 2000;
-$$;
 
 /** Is the caller this person: 'full' (opened their link, or the email they signed in
     with), 'mobile' (only the mobile in their profile), or null. */
@@ -98,15 +82,17 @@ returns text language sql stable security definer set search_path = public as $$
   end;
 $$;
 
-/** Everything the printed agreement needs, and nothing else (no mobiles, no emails). */
-create or replace function public.rent_doc_json(a public.rent_agreements, p_hide_aadhaar boolean)
+/** Everything the printed agreement needs, and nothing else (no mobiles, no emails).
+    The Aadhaar number is always hidden but for its last 4 digits: only the shop's
+    own print (rent_json) has it whole. */
+create or replace function public.rent_doc_json(a public.rent_agreements)
 returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
     'id', a.id, 'status', a.status, 'version', a.version, 'edited_at', a.edited_at, 'created_at', a.created_at,
     'city', a.city, 'rent', a.rent, 'deposit', a.deposit, 'start_date', a.start_date,
     'duration_months', a.duration_months, 'renewal_date', a.renewal_date, 'details', a.details,
     'tenant_aadhaar', case when a.tenant_aadhaar = '' then ''
-                           when p_hide_aadhaar then 'XXXX XXXX ' || right(a.tenant_aadhaar, 4) else a.tenant_aadhaar end,
+                           else 'XXXX XXXX ' || right(a.tenant_aadhaar, 4) end,
     'owner_name',  coalesce((select name from public.rent_agreement_parties where agreement_id = a.id and role = 'owner'), ''),
     'tenant_name', coalesce((select name from public.rent_agreement_parties where agreement_id = a.id and role = 'tenant'), ''),
     'shop', coalesce((select name from public.rent_vendors where id = a.vendor_id), ''));
@@ -150,8 +136,6 @@ returns jsonb language sql stable security definer set search_path = public as $
     'start_date', a.start_date, 'duration_months', a.duration_months, 'renewal_date', a.renewal_date,
     'details', a.details,
     'tenant_aadhaar', case when p_full then nullif(a.tenant_aadhaar, '') else null end,
-    'map_url', case when p_full then a.map_url else null end,
-    'map_pinned', a.map_pinned,
     'renewed', a.renewed_to is not null,
     'has_document', (a.document_path <> ''),
     'document_path', case when a.document_path <> '' then a.document_path else null end,
@@ -232,7 +216,7 @@ $$;
 
 /**
  * Make or edit an agreement. p = { id?, client_key?, renewed_from?, city, rent, deposit,
- * start_date, duration_months, aadhaar, map_link, details,
+ * start_date, duration_months, aadhaar, details,
  * owner / tenant / broker: { name, mobile, email } }.
  * An online request can be corrected here too: when its PDF or signatures
  * exist they are kept as a version and it goes back to be uploaded again.
@@ -254,8 +238,6 @@ declare
   v_dur    int  := coalesce(nullif(p ->> 'duration_months', '')::int, 11);
   v_det    jsonb := coalesce(p -> 'details', '{}'::jsonb);
   v_aad    text := regexp_replace(coalesce(p ->> 'aadhaar', ''), '\D', '', 'g');
-  v_link   text := trim(coalesce(p ->> 'map_link', ''));
-  v_map    text;
   r        text;
   n        text;
   m        text;
@@ -274,12 +256,10 @@ begin
   if v_start is null then raise exception 'Start date is needed.'; end if;
   if v_dur not between 1 and 120 then raise exception 'Check the number of months.'; end if;
   if v_aad <> '' and length(v_aad) <> 12 then raise exception 'An Aadhaar number has 12 digits.'; end if;
-  if v_link <> '' and not public.rent_is_map_link(v_link) then raise exception 'Paste a Google Maps link, or leave it empty.'; end if;
   if jsonb_typeof(v_det) <> 'object' or length(v_det::text) > 20000 then raise exception 'The details are too long.'; end if;
   -- 4-4-4, as printed; a bare 12-digit number could be taken for a phone number
   v_aad := case when v_aad = '' then '' else left(v_aad, 4) || ' ' || substr(v_aad, 5, 4) || ' ' || right(v_aad, 4) end;
   v_city := coalesce(nullif(public.normalize_city(p ->> 'city'), ''), v.city);
-  v_map := case when v_link <> '' then v_link else public.rent_map_url((v_det ->> 'address') || ', ' || v_city) end;
 
   if v_id is null and v_key is not null then
     select * into a from public.rent_agreements where vendor_id = v.id and client_key = v_key;
@@ -295,10 +275,10 @@ begin
     end if;
     insert into public.rent_agreements
       (city, requester_role, vendor_id, status, source, price, paid, paid_at, payment_ref, rent, deposit, start_date,
-       duration_months, renewal_date, details, tenant_aadhaar, map_url, map_pinned, client_key, renewed_from)
+       duration_months, renewal_date, details, tenant_aadhaar, client_key, renewed_from)
     values
       (v_city, 'shop', v.id, 'created', 'shop', 0, true, now(), 'shop', v_rent, v_dep, v_start,
-       v_dur, (v_start + (v_dur || ' months')::interval)::date, v_det, v_aad, v_map, v_link <> '', v_key, v_from)
+       v_dur, (v_start + (v_dur || ' months')::interval)::date, v_det, v_aad, v_key, v_from)
     returning * into a;
     if v_from is not null then update public.rent_agreements set renewed_to = a.id where id = v_from; end if;
     perform public.rent_log(a.id, 'shop_created', '{}'::jsonb);
@@ -313,7 +293,7 @@ begin
        city = v_city, rent = v_rent, deposit = v_dep, start_date = v_start, duration_months = v_dur,
        renewal_date = (v_start + (v_dur || ' months')::interval)::date,
        details = case when source = 'online' then details || v_det else v_det end,
-       tenant_aadhaar = v_aad, map_url = v_map, map_pinned = v_link <> '',
+       tenant_aadhaar = v_aad,
        version = version + (case when had then 1 else 0 end),
        edited_at = case when had then now() else edited_at end,
        -- an online one needs its stamped PDF made again
@@ -429,7 +409,7 @@ begin
   if a.source <> 'shop' then raise exception 'This link is not valid.'; end if;
   if a.status = 'cancelled' then raise exception 'The shop has withdrawn this agreement.'; end if;
   update public.rent_agreement_parties set seen_at = now() where id = pt.id and seen_at is null;
-  return public.rent_doc_json(a, false) || jsonb_build_object('role', pt.role, 'name', pt.name);
+  return public.rent_doc_json(a) || jsonb_build_object('role', pt.role, 'name', pt.name);
 end;
 $$;
 
@@ -453,7 +433,7 @@ $$;
 /** The printed agreement inside the person's own app. */
 create or replace function public.rent_my_document(p_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare a public.rent_agreements; pt public.rent_agreement_parties; how text;
+declare a public.rent_agreements; pt public.rent_agreement_parties;
 begin
   select * into a from public.rent_agreements where id = p_id;
   if a.id is null or a.source <> 'shop' or a.status = 'cancelled' then raise exception 'Not found.'; end if;
@@ -461,9 +441,8 @@ begin
    where x.agreement_id = a.id and public.rent_party_match(x) is not null
    order by (public.rent_party_match(x) = 'full') desc limit 1;
   if pt.id is null then raise exception 'Not allowed.'; end if;
-  how := public.rent_party_match(pt);
   update public.rent_agreement_parties set seen_at = now() where id = pt.id and seen_at is null;
-  return public.rent_doc_json(a, how <> 'full') || jsonb_build_object('role', pt.role, 'name', pt.name);
+  return public.rent_doc_json(a) || jsonb_build_object('role', pt.role, 'name', pt.name);
 end;
 $$;
 
@@ -620,9 +599,10 @@ begin
 end;
 $$;
 
-/** Super admin: every flat the shops wrote an agreement for, newest first. A renewed
-    agreement is replaced by its renewal, so a flat isn't listed twice. */
-create or replace function public.crm_rent_flats(p_city text default null, p_q text default null, p_limit int default 50, p_offset int default 0)
+/** Super admin: which shop made which agreement, for whom, and when it renews. Newest
+    first; p_vendor narrows to one shop. Every agreement is listed, renewed ones too. */
+create or replace function public.crm_rent_shop_records(p_city text default null, p_vendor uuid default null, p_q text default null,
+                                                        p_limit int default 50, p_offset int default 0)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare s text := lower(trim(coalesce(p_q, '')));
 begin
@@ -630,18 +610,19 @@ begin
   return (
     with hit as (
       select a.* from public.rent_agreements a
-       where a.source = 'shop' and a.status <> 'cancelled' and a.renewed_to is null
+       where a.source = 'shop' and a.status <> 'cancelled'
+         and (p_vendor is null or a.vendor_id = p_vendor)
          and (coalesce(p_city, '') = '' or lower(p_city) = 'all' or a.city = public.normalize_city(p_city))
-         and (s = '' or position(s in lower(a.city || ' ' || coalesce(a.details ->> 'address', '') || ' ' || coalesce(a.details ->> 'flat_type', ''))) > 0
+         and (s = '' or position(s in lower(a.city || ' ' || coalesce(a.details ->> 'address', ''))) > 0
               or exists (select 1 from public.rent_agreement_parties p where p.agreement_id = a.id
                            and position(s in lower(p.name || ' ' || p.mobile || ' ' || p.email)) > 0))),
     page as (select * from hit order by created_at desc limit least(greatest(coalesce(p_limit, 50), 1), 200) offset greatest(coalesce(p_offset, 0), 0))
     select jsonb_build_object(
       'total', (select count(*) from hit),
       'rows', coalesce((select jsonb_agg(jsonb_build_object(
-          'id', a.id, 'city', a.city, 'address', a.details ->> 'address', 'area', a.details ->> 'area', 'flat_type', a.details ->> 'flat_type',
+          'id', a.id, 'city', a.city, 'address', a.details ->> 'address', 'flat_type', a.details ->> 'flat_type',
           'rent', a.rent, 'deposit', a.deposit, 'start_date', a.start_date, 'renewal_date', a.renewal_date,
-          'map_url', a.map_url, 'map_pinned', a.map_pinned, 'status', a.status, 'version', a.version, 'created_at', a.created_at,
+          'renewed', a.renewed_to is not null, 'status', a.status, 'version', a.version, 'created_at', a.created_at,
           'shop', (select v.name from public.rent_vendors v where v.id = a.vendor_id),
           'parties', public.rent_parties_json(a.id, true, false)) order by a.created_at desc) from page a), '[]'::jsonb)));
 end;
@@ -684,18 +665,24 @@ declare f record;
 begin
   for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname in (
-              'rent_map_url','rent_is_map_link','rent_party_match','rent_doc_json','rent_keep_version','rent_parties_json','rent_json',
+              'rent_party_match','rent_doc_json','rent_keep_version','rent_parties_json','rent_json',
               'rent_shop_get','rent_vendor_queue','rent_shop_counts','rent_shop_save','rent_shop_step','rent_vendor_upload','rent_vendor_update',
               'rent_shared','rent_share_claim','rent_my_document','rent_my_new','rent_my_agreements','rent_agreement','rent_sign_view',
-              'crm_rent_list','crm_rent_renewals','crm_rent_detail','crm_rent_assign_vendor','crm_rent_flats','crm_rent_versions') loop
+              'crm_rent_list','crm_rent_renewals','crm_rent_detail','crm_rent_assign_vendor','crm_rent_shop_records','crm_rent_versions') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     -- rent_vendor_update (edits without keeping a version) is replaced by rent_shop_save
     if f.proname in ('rent_vendor_queue','rent_shop_counts','rent_shop_save','rent_shop_step','rent_vendor_upload','rent_shared','rent_share_claim',
                      'rent_my_document','rent_my_new','rent_my_agreements','rent_agreement','rent_sign_view','crm_rent_list','crm_rent_renewals',
-                     'crm_rent_detail','crm_rent_assign_vendor','crm_rent_flats','crm_rent_versions') then
+                     'crm_rent_detail','crm_rent_assign_vendor','crm_rent_shop_records','crm_rent_versions') then
       execute format('grant execute on function %s to authenticated', f.sig);
     end if;
   end loop;
 end $$;
 grant execute on function public.rent_shared(text) to anon;
+
+-- Replaced on 2026-12-28.
+drop function if exists public.crm_rent_flats(text, text, int, int);
+drop function if exists public.rent_doc_json(public.rent_agreements, boolean);
+drop function if exists public.rent_map_url(text);
+drop function if exists public.rent_is_map_link(text);
 notify pgrst, 'reload schema';
